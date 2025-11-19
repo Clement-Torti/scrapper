@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Channel Directory API</title>
+    <style>
+        body { font-family: monospace; background: #f4f4f4; padding: 20px; }
+        h1 { border-bottom: 2px solid #333; padding-bottom: 10px; }
+        #status { padding: 10px; background: #ddd; margin-bottom: 20px; font-weight: bold; }
+        table { width: 100%; border-collapse: collapse; background: white; box-shadow: 0 2px 5px rgba(0,0,0,0.1); }
+        th, td { border: 1px solid #ddd; padding: 8px; text-align: left; font-size: 12px; }
+        th { background-color: #333; color: white; }
+        img { width: 40px; height: auto; background: #000; }
+        /* Hidden container for scraping if needed */
+        #json-output { display: none; }
+    </style>
+</head>
+<body>
+
+    <h1>Public Channel Directory</h1>
+    <div id="status">Initializing...</div>
+    
+    <!-- Hidden Data Container (The "Scrape" Target) -->
+    <textarea id="json-output"></textarea>
+
+    <!-- Visual Table for Humans -->
+    <table id="channel-table">
+        <thead>
+            <tr>
+                <th>Logo</th>
+                <th>Name</th>
+                <th>Group</th>
+                <th>Stream URL</th>
+            </tr>
+        </thead>
+        <tbody id="table-body"></tbody>
+    </table>
+
+    <script>
+        // --- CONFIGURATION ---
+        const SOURCE_URL = 'https://iptv-org.github.io/iptv/regions/mena.m3u';
+
+        async function init() {
+            const status = document.getElementById('status');
+            try {
+                status.innerText = 'Fetching Source...';
+                const response = await fetch(SOURCE_URL);
+                if (!response.ok) throw new Error('Network response was not ok');
+                
+                const text = await response.text();
+                status.innerText = 'Parsing Data...';
+                
+                const channels = parseM3U(text);
+                
+                // 1. Render for Humans
+                renderTable(channels);
+                
+                // 2. Render for "Scrapers" (Hidden Text Area)
+                document.getElementById('json-output').value = JSON.stringify(channels);
+                
+                // 3. Send to Parent (The Client) via PostMessage
+                status.innerText = `Ready. Loaded ${channels.length} channels.`;
+                
+                // Send data to any parent window listening
+                window.parent.postMessage({ type: 'CHANNELS_LOADED', data: channels }, '*');
+
+            } catch (error) {
+                console.error(error);
+                status.innerText = 'Error: ' + error.message;
+                status.style.background = '#ffcccc';
+            }
+        }
+
+        function parseM3U(data) {
+            const lines = data.split('\n');
+            const channels = [];
+            let current = {};
+            
+            for (let line of lines) {
+                line = line.trim();
+                if (!line) continue;
+
+                if (line.startsWith('#EXTINF:')) {
+                    const info = line.substring(8);
+                    const parts = info.split(',');
+                    
+                    // Name Parsing
+                    let name = parts[parts.length - 1].trim();
+                    name = name.replace(/[\(\[].*?[\)\]]/g, "").trim(); // Clean cleanup
+                    
+                    // Attribute Parsing
+                    const logoMatch = line.match(/tvg-logo="([^"]*)"/);
+                    const groupMatch = line.match(/group-title="([^"]*)"/);
+                    
+                    let groups = groupMatch ? groupMatch[1].split(';').map(g => g.trim()) : ['Uncategorized'];
+                    
+                    current = { 
+                        name: name, 
+                        logo: logoMatch ? logoMatch[1] : '', 
+                        groups: groups, 
+                        url: '' 
+                    };
+                } else if (line.startsWith('http')) {
+                    current.url = line;
+                    if(current.name && current.url) {
+                        channels.push(current);
+                    }
+                    current = {}; 
+                }
+            }
+            return channels;
+        }
+
+        function renderTable(channels) {
+            const tbody = document.getElementById('table-body');
+            const rows = channels.map(c => `
+                <tr>
+                    <td>${c.logo ? `<img src="${c.logo}" loading="lazy">` : '-'}</td>
+                    <td><strong>${c.name}</strong></td>
+                    <td>${c.groups.join(', ')}</td>
+                    <td><a href="${c.url}" target="_blank">Link</a></td>
+                </tr>
+            `).join('');
+            tbody.innerHTML = rows;
+        }
+
+        // Run immediately
+        init();
+    </script>
+</body>
+</html>
