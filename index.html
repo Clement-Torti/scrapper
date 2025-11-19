@@ -11,16 +11,16 @@
         th, td { border: 1px solid #ddd; padding: 8px; text-align: left; font-size: 12px; }
         th { background-color: #333; color: white; }
         img { width: 40px; height: auto; background: #000; }
-        /* Hidden container for scraping if needed */
+        .badge { padding: 2px 5px; background: #eee; border-radius: 3px; font-size: 10px; margin-right: 5px; }
         #json-output { display: none; }
     </style>
 </head>
 <body>
 
-    <h1>Public Channel Directory</h1>
+    <h1>Public Channel Directory (Multi-Source)</h1>
     <div id="status">Initializing...</div>
     
-    <!-- Hidden Data Container (The "Scrape" Target) -->
+    <!-- Hidden Data Container -->
     <textarea id="json-output"></textarea>
 
     <!-- Visual Table for Humans -->
@@ -29,8 +29,8 @@
             <tr>
                 <th>Logo</th>
                 <th>Name</th>
-                <th>Group</th>
-                <th>Stream URL</th>
+                <th>Group (Harmonized)</th>
+                <th>Source ID</th>
             </tr>
         </thead>
         <tbody id="table-body"></tbody>
@@ -38,37 +38,87 @@
 
     <script>
         // --- CONFIGURATION ---
-        const SOURCE_URL = 'https://iptv-org.github.io/iptv/regions/mena.m3u';
+        // We use a CORS proxy because most M3U servers block direct browser fetching
+        const CORS_PROXY = 'https://corsproxy.io/?'; 
+        
+        const SOURCES = [
+            'https://iptv-org.github.io/iptv/regions/mena.m3u',
+            'https://publiciptv.com/countries/fr/m3u'
+        ];
+
+        // The categories your Client Project explicitly looks for
+        const TARGET_CATEGORIES = ['News', 'Kids', 'Movies', 'Music', 'Series', 'Sports', 'Documentary'];
 
         async function init() {
             const status = document.getElementById('status');
+            let allChannels = [];
+
             try {
-                status.innerText = 'Fetching Source...';
-                const response = await fetch(SOURCE_URL);
-                if (!response.ok) throw new Error('Network response was not ok');
+                status.innerText = `Fetching ${SOURCES.length} sources...`;
+
+                // 1. Fetch all sources in parallel
+                const promises = SOURCES.map(async (url) => {
+                    try {
+                        const finalUrl = CORS_PROXY + encodeURIComponent(url);
+                        const response = await fetch(finalUrl);
+                        if (!response.ok) throw new Error(`Failed: ${url}`);
+                        const text = await response.text();
+                        return parseM3U(text);
+                    } catch (err) {
+                        console.warn("Source failed:", url, err);
+                        return []; // Return empty if one fails so others continue
+                    }
+                });
+
+                const results = await Promise.all(promises);
                 
-                const text = await response.text();
-                status.innerText = 'Parsing Data...';
+                // 2. Flatten array
+                results.forEach(list => {
+                    allChannels = [...allChannels, ...list];
+                });
+
+                // 3. Remove Duplicates (by URL)
+                allChannels = removeDuplicates(allChannels);
+
+                status.innerText = `Processing Data...`;
                 
-                const channels = parseM3U(text);
+                // 4. Render for Humans
+                renderTable(allChannels);
                 
-                // 1. Render for Humans
-                renderTable(channels);
+                // 5. Render for Scrapers
+                document.getElementById('json-output').value = JSON.stringify(allChannels);
                 
-                // 2. Render for "Scrapers" (Hidden Text Area)
-                document.getElementById('json-output').value = JSON.stringify(channels);
-                
-                // 3. Send to Parent (The Client) via PostMessage
-                status.innerText = `Ready. Loaded ${channels.length} channels.`;
-                
-                // Send data to any parent window listening
-                window.parent.postMessage({ type: 'CHANNELS_LOADED', data: channels }, '*');
+                // 6. Send to Parent (The Client)
+                status.innerText = `Ready. Loaded ${allChannels.length} channels from ${SOURCES.length} sources.`;
+                window.parent.postMessage({ type: 'CHANNELS_LOADED', data: allChannels }, '*');
 
             } catch (error) {
                 console.error(error);
-                status.innerText = 'Error: ' + error.message;
+                status.innerText = 'Critical Error: ' + error.message;
                 status.style.background = '#ffcccc';
             }
+        }
+
+        function harmonizeCategory(rawGroup, channelName) {
+            if (!rawGroup) rawGroup = "";
+            const text = (rawGroup + " " + channelName).toLowerCase();
+
+            // Logic to map keywords to your specific "Target Categories"
+            if (text.includes('sport') || text.includes('football') || text.includes('soccer') || text.includes('league')) return 'Sports';
+            if (text.includes('news') || text.includes('info') || text.includes('cnn') || text.includes('bbc')) return 'News';
+            if (text.includes('movie') || text.includes('cinema') || text.includes('film') || text.includes('action')) return 'Movies';
+            if (text.includes('music') || text.includes('mtv') || text.includes('radio') || text.includes('hits')) return 'Music';
+            if (text.includes('kid') || text.includes('cartoon') || text.includes('anime') || text.includes('disney')) return 'Kids';
+            if (text.includes('doc') || text.includes('nature') || text.includes('history') || text.includes('science')) return 'Documentary';
+            if (text.includes('serie') || text.includes('drama') || text.includes('novela')) return 'Series';
+
+            // If standard M3U had a group that matches nicely (e.g. "Music"), keep it
+            // Capitalize first letter
+            if (rawGroup.length > 2) {
+                return rawGroup.charAt(0).toUpperCase() + rawGroup.slice(1);
+            }
+
+            return 'General';
         }
 
         function parseM3U(data) {
@@ -86,18 +136,20 @@
                     
                     // Name Parsing
                     let name = parts[parts.length - 1].trim();
-                    name = name.replace(/[\(\[].*?[\)\]]/g, "").trim(); // Clean cleanup
+                    name = name.replace(/[\(\[].*?[\)\]]/g, "").trim(); // Remove text in brackets
                     
                     // Attribute Parsing
                     const logoMatch = line.match(/tvg-logo="([^"]*)"/);
                     const groupMatch = line.match(/group-title="([^"]*)"/);
                     
-                    let groups = groupMatch ? groupMatch[1].split(';').map(g => g.trim()) : ['Uncategorized'];
+                    // --- HARMONIZATION STEP ---
+                    const rawGroup = groupMatch ? groupMatch[1] : '';
+                    const harmonizedGroup = harmonizeCategory(rawGroup, name);
                     
                     current = { 
                         name: name, 
                         logo: logoMatch ? logoMatch[1] : '', 
-                        groups: groups, 
+                        groups: [harmonizedGroup], // Put result in array as Client expects
                         url: '' 
                     };
                 } else if (line.startsWith('http')) {
@@ -111,17 +163,33 @@
             return channels;
         }
 
+        function removeDuplicates(channels) {
+            const unique = [];
+            const seenUrls = new Set();
+            for (const c of channels) {
+                if (!seenUrls.has(c.url)) {
+                    seenUrls.add(c.url);
+                    unique.push(c);
+                }
+            }
+            return unique;
+        }
+
         function renderTable(channels) {
             const tbody = document.getElementById('table-body');
-            const rows = channels.map(c => `
+            // Limit render to first 500 to prevent crashing browser tab if list is huge
+            const displaySlice = channels.slice(0, 1500); 
+            
+            const rows = displaySlice.map(c => `
                 <tr>
                     <td>${c.logo ? `<img src="${c.logo}" loading="lazy">` : '-'}</td>
                     <td><strong>${c.name}</strong></td>
-                    <td>${c.groups.join(', ')}</td>
-                    <td><a href="${c.url}" target="_blank">Link</a></td>
+                    <td>${c.groups.map(g => `<span class="badge">${g}</span>`).join('')}</td>
+                    <td><a href="${c.url}" target="_blank">Stream</a></td>
                 </tr>
             `).join('');
-            tbody.innerHTML = rows;
+            
+            tbody.innerHTML = rows + (channels.length > 500 ? `<tr><td colspan="4">...and ${channels.length - 500} more hidden for performance...</td></tr>` : '');
         }
 
         // Run immediately
